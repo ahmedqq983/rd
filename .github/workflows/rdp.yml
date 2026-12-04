@@ -1,10 +1,47 @@
 
-      - name: Tailscale
+name: Linux RDP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rdp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Install Desktop and XRDP
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-goodies xrdp
+          sudo systemctl enable xrdp
+          sudo systemctl start xrdp
+
+      - name: Create RDP User
+        env:
+          RDP_PASS: ${{ secrets.RDP_PASS }}
+        run: |
+          sudo useradd -m -s /bin/bash runneradmin || true
+          echo "runneradmin:$RDP_PASS" | sudo chpasswd
+          echo "startxfce4" | sudo tee /home/runneradmin/.xsession
+          sudo chown runneradmin:runneradmin /home/runneradmin/.xsession
+          sudo adduser xrdp ssl-cert
+
+      - name: Connect Tailscale
         uses: tailscale/github-action@v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
 
-      - name: Show IP
-        run: tailscale ip -4
+      - name: Show Tailscale IP
+        run: |
+          tailscale ip -4
+
+      - name: Check XRDP
+        run: |
+          sudo systemctl status xrdp --no-pager
+          sudo ss -tlnp | grep 3389
+
+      - name: Keep Alive
+        run: sleep 21000
