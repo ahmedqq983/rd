@@ -11,7 +11,7 @@ jobs:
 
     steps:
 
-      # 1. Install XFCE Desktop and XRDP
+      # 1. Install Ubuntu Desktop and XRDP
       - name: Install Desktop and XRDP
         run: |
           sudo apt-get update
@@ -20,11 +20,16 @@ jobs:
             xfce4 \
             xfce4-goodies \
             xfce4-session \
+            xfce4-settings \
             xfconf \
-            dbus-x11 \
-            dbus-user-session \
             xrdp \
-            xorgxrdp
+            xorgxrdp \
+            dbus-x11 \
+            dbus-daemon
+
+          sudo apt-get install --reinstall -y xfce4-session xfconf
+
+          sudo adduser xrdp ssl-cert || true
 
           sudo systemctl enable xrdp
           sudo systemctl enable xrdp-sesman
@@ -35,7 +40,7 @@ jobs:
           RDP_PASS: ${{ secrets.RDP_PASS }}
         run: |
           if [ -z "$RDP_PASS" ]; then
-            echo "RDP_PASS is missing!"
+            echo "ERROR: RDP_PASS secret is missing"
             exit 1
           fi
 
@@ -45,48 +50,110 @@ jobs:
 
           echo "runneradmin:$RDP_PASS" | sudo chpasswd
 
-          sudo mkdir -p /home/runneradmin/.config
-          sudo chown -R runneradmin:runneradmin /home/runneradmin
+          sudo install -d -o runneradmin -g runneradmin \
+            /home/runneradmin/.config/xfce4/xfconf/xfce-perchannel-xml \
+            /home/runneradmin/.cache
 
-          sudo tee /home/runneradmin/.xsession > /dev/null <<'EOF'
-          #!/bin/sh
-          export XDG_CONFIG_DIRS=/etc/xdg
-          unset DBUS_SESSION_BUS_ADDRESS
-          unset XDG_RUNTIME_DIR
-          exec dbus-launch --exit-with-session startxfce4
+          # Remove old session cache
+          sudo rm -rf /home/runneradmin/.cache/sessions
+
+          # Create XFCE session configuration
+          sudo tee /home/runneradmin/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml > /dev/null <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfce4-session" version="1.0">
+            <property name="general" type="empty">
+              <property name="FailsafeSessionName" type="string" value="Failsafe"/>
+            </property>
+            <property name="sessions" type="empty">
+              <property name="Failsafe" type="empty">
+                <property name="IsFailsafe" type="bool" value="true"/>
+                <property name="Count" type="int" value="5"/>
+
+                <property name="Client0_Command" type="array">
+                  <value type="string" value="xfwm4"/>
+                </property>
+                <property name="Client0_PerScreen" type="bool" value="false"/>
+
+                <property name="Client1_Command" type="array">
+                  <value type="string" value="xfsettingsd"/>
+                </property>
+                <property name="Client1_PerScreen" type="bool" value="false"/>
+
+                <property name="Client2_Command" type="array">
+                  <value type="string" value="xfce4-panel"/>
+                </property>
+                <property name="Client2_PerScreen" type="bool" value="false"/>
+
+                <property name="Client3_Command" type="array">
+                  <value type="string" value="Thunar"/>
+                  <value type="string" value="--daemon"/>
+                </property>
+                <property name="Client3_PerScreen" type="bool" value="false"/>
+
+                <property name="Client4_Command" type="array">
+                  <value type="string" value="xfdesktop"/>
+                </property>
+                <property name="Client4_PerScreen" type="bool" value="false"/>
+              </property>
+            </property>
+          </channel>
           EOF
 
-          sudo chmod +x /home/runneradmin/.xsession
-          sudo chown runneradmin:runneradmin /home/runneradmin/.xsession
+          # Create XRDP session launcher
+          sudo tee /home/runneradmin/.xsession > /dev/null <<'EOF'
+          #!/bin/sh
 
-          sudo adduser xrdp ssl-cert || true
+          unset DBUS_SESSION_BUS_ADDRESS
+          unset DBUS_SESSION_BUS_PID
+          unset SESSION_MANAGER
 
+          export XDG_CONFIG_DIRS=/etc/xdg
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_CACHE_HOME="$HOME/.cache"
+
+          exec dbus-run-session -- startxfce4
+          EOF
+
+          sudo chmod 700 /home/runneradmin/.xsession
+
+          sudo chown -R runneradmin:runneradmin \
+            /home/runneradmin/.config \
+            /home/runneradmin/.cache \
+            /home/runneradmin/.xsession
+
+          # Verify XFCE configuration
+          grep -q 'FailsafeSessionName' \
+            /home/runneradmin/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml
+
+          echo "XFCE configuration created successfully"
+
+      # 3. Start XRDP
+      - name: Start XRDP
+        run: |
           sudo systemctl restart xrdp-sesman
           sudo systemctl restart xrdp
 
-      # 3. Connect Tailscale
+          sleep 3
+
+          sudo systemctl is-active xrdp
+          sudo ss -tlnp | grep ':3389'
+
+      # 4. Connect Tailscale
       - name: Connect Tailscale
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
           hostname: gh-linux-rdp
 
-      # 4. Show IP
+      # 5. Show RDP IP
       - name: Show RDP IP
         run: |
-          echo "======================"
+          echo "=========================="
           echo "RDP IP:"
           tailscale ip -4
-          echo "======================"
+          echo "=========================="
 
-      # 5. Check Services
-      - name: Check XRDP
-        run: |
-          sudo systemctl status xrdp --no-pager
-          sudo systemctl status xrdp-sesman --no-pager
-          sudo ss -tlnp | grep 3389
-
-      # 6. Show Disk and RAM
+      # 6. System Information
       - name: System Information
         run: |
           echo "DISK SPACE:"
