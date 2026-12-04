@@ -10,38 +10,51 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      # Install Linux Desktop
       - name: Install Desktop and XRDP
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-goodies xrdp
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-goodies xrdp xorgxrdp
           sudo systemctl enable xrdp
           sudo systemctl start xrdp
 
+      # Create RDP Account
       - name: Create RDP User
         env:
           RDP_PASS: ${{ secrets.RDP_PASS }}
         run: |
+          if [ -z "$RDP_PASS" ]; then
+            echo "RDP_PASS secret is empty!"
+            exit 1
+          fi
+
           sudo useradd -m -s /bin/bash runneradmin || true
           echo "runneradmin:$RDP_PASS" | sudo chpasswd
+
           echo "startxfce4" | sudo tee /home/runneradmin/.xsession
           sudo chown runneradmin:runneradmin /home/runneradmin/.xsession
-          sudo adduser xrdp ssl-cert
 
+          sudo systemctl restart xrdp
+
+      # Connect Tailscale
       - name: Connect Tailscale
         uses: tailscale/github-action@v4
         with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:ci
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: gh-linux-rdp
 
+      # Display Tailscale IP
       - name: Show Tailscale IP
         run: |
+          echo "RDP IP:"
           tailscale ip -4
 
+      # Verify XRDP
       - name: Check XRDP
         run: |
           sudo systemctl status xrdp --no-pager
           sudo ss -tlnp | grep 3389
 
+      # Keep Session Alive
       - name: Keep Alive
         run: sleep 21000
