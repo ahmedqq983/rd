@@ -10,51 +10,94 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      # Install Linux Desktop
+
+      # 1. Install XFCE Desktop and XRDP
       - name: Install Desktop and XRDP
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xfce4 xfce4-goodies xrdp xorgxrdp
-          sudo systemctl enable xrdp
-          sudo systemctl start xrdp
 
-      # Create RDP Account
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            xfce4 \
+            xfce4-goodies \
+            xfce4-session \
+            xfconf \
+            dbus-x11 \
+            dbus-user-session \
+            xrdp \
+            xorgxrdp
+
+          sudo systemctl enable xrdp
+          sudo systemctl enable xrdp-sesman
+
+      # 2. Create RDP User
       - name: Create RDP User
         env:
           RDP_PASS: ${{ secrets.RDP_PASS }}
         run: |
           if [ -z "$RDP_PASS" ]; then
-            echo "RDP_PASS secret is empty!"
+            echo "RDP_PASS is missing!"
             exit 1
           fi
 
-          sudo useradd -m -s /bin/bash runneradmin || true
+          if ! id runneradmin >/dev/null 2>&1; then
+            sudo useradd -m -s /bin/bash runneradmin
+          fi
+
           echo "runneradmin:$RDP_PASS" | sudo chpasswd
 
-          echo "startxfce4" | sudo tee /home/runneradmin/.xsession
+          sudo mkdir -p /home/runneradmin/.config
+          sudo chown -R runneradmin:runneradmin /home/runneradmin
+
+          sudo tee /home/runneradmin/.xsession > /dev/null <<'EOF'
+          #!/bin/sh
+          export XDG_CONFIG_DIRS=/etc/xdg
+          unset DBUS_SESSION_BUS_ADDRESS
+          unset XDG_RUNTIME_DIR
+          exec dbus-launch --exit-with-session startxfce4
+          EOF
+
+          sudo chmod +x /home/runneradmin/.xsession
           sudo chown runneradmin:runneradmin /home/runneradmin/.xsession
 
+          sudo adduser xrdp ssl-cert || true
+
+          sudo systemctl restart xrdp-sesman
           sudo systemctl restart xrdp
 
-      # Connect Tailscale
+      # 3. Connect Tailscale
       - name: Connect Tailscale
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
           hostname: gh-linux-rdp
 
-      # Display Tailscale IP
-      - name: Show Tailscale IP
+      # 4. Show IP
+      - name: Show RDP IP
         run: |
+          echo "======================"
           echo "RDP IP:"
           tailscale ip -4
+          echo "======================"
 
-      # Verify XRDP
+      # 5. Check Services
       - name: Check XRDP
         run: |
           sudo systemctl status xrdp --no-pager
+          sudo systemctl status xrdp-sesman --no-pager
           sudo ss -tlnp | grep 3389
 
-      # Keep Session Alive
+      # 6. Show Disk and RAM
+      - name: System Information
+        run: |
+          echo "DISK SPACE:"
+          df -h /
+
+          echo "RAM:"
+          free -h
+
+          echo "CPU:"
+          nproc
+
+      # 7. Keep Alive
       - name: Keep Alive
         run: sleep 21000
