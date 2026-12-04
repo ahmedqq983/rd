@@ -13,15 +13,14 @@ jobs:
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
           Set-LocalUser -Name runneradmin -Password (ConvertTo-SecureString $env:RDP_PASS -AsPlainText -Force)
 
-      - name: Start tunnel
-        env:
-          NGROK_TOKEN: ${{ secrets.NGROK_TOKEN }}
-        run: |
-          choco install ngrok -y
-          ngrok config add-authtoken $env:NGROK_TOKEN
-          Start-Process ngrok -ArgumentList "tcp 3389"
-          Start-Sleep -Seconds 10
-          (Invoke-RestMethod http://127.0.0.1:4040/api/tunnels).tunnels[0].public_url
+      - name: Tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: gh-rdp
+
+      - name: Show IP
+        run: tailscale ip -4
 
       - name: Keep alive
         run: Start-Sleep -Seconds 21000
