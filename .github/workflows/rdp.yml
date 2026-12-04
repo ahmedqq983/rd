@@ -1,0 +1,27 @@
+name: RDP
+on: workflow_dispatch
+jobs:
+  rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Enable RDP
+        env:
+          RDP_PASS: ${{ secrets.RDP_PASS }}
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-LocalUser -Name runneradmin -Password (ConvertTo-SecureString $env:RDP_PASS -AsPlainText -Force)
+
+      - name: Start tunnel
+        env:
+          NGROK_TOKEN: ${{ secrets.NGROK_TOKEN }}
+        run: |
+          choco install ngrok -y
+          ngrok config add-authtoken $env:NGROK_TOKEN
+          Start-Process ngrok -ArgumentList "tcp 3389"
+          Start-Sleep -Seconds 10
+          (Invoke-RestMethod http://127.0.0.1:4040/api/tunnels).tunnels[0].public_url
+
+      - name: Keep alive
+        run: Start-Sleep -Seconds 21000
