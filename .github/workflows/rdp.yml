@@ -4,6 +4,9 @@ name: Linux RDP
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   rdp:
     runs-on: ubuntu-24.04
@@ -11,8 +14,10 @@ jobs:
 
     steps:
 
-      # 1. Install Ubuntu Desktop and XRDP
-      - name: Install Desktop and XRDP
+      # =====================================
+      # 1. INSTALL DESKTOP AND REQUIRED TOOLS
+      # =====================================
+      - name: Install XFCE and XRDP
         run: |
           sudo apt-get update
 
@@ -25,17 +30,25 @@ jobs:
             xrdp \
             xorgxrdp \
             dbus-x11 \
-            dbus-daemon
-
-          sudo apt-get install --reinstall -y xfce4-session xfconf
+            dbus-daemon \
+            curl \
+            wget \
+            git \
+            unzip \
+            zip \
+            nano \
+            htop \
+            ca-certificates
 
           sudo adduser xrdp ssl-cert || true
 
           sudo systemctl enable xrdp
           sudo systemctl enable xrdp-sesman
 
-      # 2. Create RDP User
-      - name: Create RDP User
+      # =====================================
+      # 2. CREATE ADMIN USER
+      # =====================================
+      - name: Create RDP Administrator
         env:
           RDP_PASS: ${{ secrets.RDP_PASS }}
         run: |
@@ -48,87 +61,52 @@ jobs:
             sudo useradd -m -s /bin/bash runneradmin
           fi
 
-          echo "runneradmin:$RDP_PASS" | sudo chpasswd
+          printf '%s:%s\n' "runneradmin" "$RDP_PASS" | sudo chpasswd
 
+          # Enable sudo permissions
+          sudo usermod -aG sudo runneradmin
+
+          # Prepare XFCE directories
           sudo install -d -o runneradmin -g runneradmin \
-            /home/runneradmin/.config/xfce4/xfconf/xfce-perchannel-xml \
+            /home/runneradmin/.config \
             /home/runneradmin/.cache
 
-          # Remove old session cache
+          # Clear previous session cache
           sudo rm -rf /home/runneradmin/.cache/sessions
 
-          # Create XFCE session configuration
-          sudo tee /home/runneradmin/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml > /dev/null <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <channel name="xfce4-session" version="1.0">
-            <property name="general" type="empty">
-              <property name="FailsafeSessionName" type="string" value="Failsafe"/>
-            </property>
-            <property name="sessions" type="empty">
-              <property name="Failsafe" type="empty">
-                <property name="IsFailsafe" type="bool" value="true"/>
-                <property name="Count" type="int" value="5"/>
-
-                <property name="Client0_Command" type="array">
-                  <value type="string" value="xfwm4"/>
-                </property>
-                <property name="Client0_PerScreen" type="bool" value="false"/>
-
-                <property name="Client1_Command" type="array">
-                  <value type="string" value="xfsettingsd"/>
-                </property>
-                <property name="Client1_PerScreen" type="bool" value="false"/>
-
-                <property name="Client2_Command" type="array">
-                  <value type="string" value="xfce4-panel"/>
-                </property>
-                <property name="Client2_PerScreen" type="bool" value="false"/>
-
-                <property name="Client3_Command" type="array">
-                  <value type="string" value="Thunar"/>
-                  <value type="string" value="--daemon"/>
-                </property>
-                <property name="Client3_PerScreen" type="bool" value="false"/>
-
-                <property name="Client4_Command" type="array">
-                  <value type="string" value="xfdesktop"/>
-                </property>
-                <property name="Client4_PerScreen" type="bool" value="false"/>
-              </property>
-            </property>
-          </channel>
-          EOF
-
-          # Create XRDP session launcher
+          # Configure XFCE session
           sudo tee /home/runneradmin/.xsession > /dev/null <<'EOF'
           #!/bin/sh
+
+          export HOME=/home/runneradmin
+          export USER=runneradmin
+          export LOGNAME=runneradmin
+
+          export XDG_CONFIG_HOME=/home/runneradmin/.config
+          export XDG_CACHE_HOME=/home/runneradmin/.cache
+
+          export XDG_CONFIG_DIRS=/etc/xdg:/etc
 
           unset DBUS_SESSION_BUS_ADDRESS
           unset DBUS_SESSION_BUS_PID
           unset SESSION_MANAGER
-
-          export XDG_CONFIG_DIRS=/etc/xdg
-          export XDG_CONFIG_HOME="$HOME/.config"
-          export XDG_CACHE_HOME="$HOME/.cache"
+          unset XDG_RUNTIME_DIR
 
           exec dbus-run-session -- startxfce4
           EOF
 
           sudo chmod 700 /home/runneradmin/.xsession
+          sudo chown -R runneradmin:runneradmin /home/runneradmin
 
-          sudo chown -R runneradmin:runneradmin \
-            /home/runneradmin/.config \
-            /home/runneradmin/.cache \
-            /home/runneradmin/.xsession
+          # Verify sudo permissions
+          sudo -l -U runneradmin
 
-          # Verify XFCE configuration
-          grep -q 'FailsafeSessionName' \
-            /home/runneradmin/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-session.xml
+          echo "RDP administrator created successfully"
 
-          echo "XFCE configuration created successfully"
-
-      # 3. Start XRDP
-      - name: Start XRDP
+      # =====================================
+      # 3. START XRDP
+      # =====================================
+      - name: Start Remote Desktop
         run: |
           sudo systemctl restart xrdp-sesman
           sudo systemctl restart xrdp
@@ -136,35 +114,69 @@ jobs:
           sleep 3
 
           sudo systemctl is-active xrdp
-          sudo ss -tlnp | grep ':3389'
+          sudo systemctl is-active xrdp-sesman
 
-      # 4. Connect Tailscale
+          sudo ss -lntp | grep ':3389'
+
+      # =====================================
+      # 4. CONNECT TAILSCALE
+      # =====================================
       - name: Connect Tailscale
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
           hostname: gh-linux-rdp
 
-      # 5. Show RDP IP
-      - name: Show RDP IP
+      # =====================================
+      # 5. DISPLAY IP
+      # =====================================
+      - name: Show RDP Connection
         run: |
-          echo "=========================="
-          echo "RDP IP:"
+          echo "=============================="
+          echo "RDP IP ADDRESS:"
           tailscale ip -4
-          echo "=========================="
+          echo "=============================="
 
-      # 6. System Information
+          echo "USERNAME: runneradmin"
+          echo "PORT: 3389"
+
+      # =====================================
+      # 6. CHECK SYSTEM RESOURCES
+      # =====================================
       - name: System Information
         run: |
-          echo "DISK SPACE:"
+          echo "===== DISK ====="
           df -h /
 
-          echo "RAM:"
+          echo "===== RAM ====="
           free -h
 
-          echo "CPU:"
+          echo "===== CPU ====="
           nproc
 
-      # 7. Keep Alive
+          echo "===== XRDP ====="
+          sudo ss -lntp | grep ':3389'
+
+      # =====================================
+      # 7. SHOW LOGS IF FAILURE
+      # =====================================
+      - name: Collect Error Logs
+        if: failure()
+        run: |
+          echo "===== XRDP LOGS ====="
+          sudo journalctl -u xrdp --no-pager -n 100 || true
+
+          echo "===== XRDP SESMAN LOGS ====="
+          sudo journalctl -u xrdp-sesman --no-pager -n 100 || true
+
+          echo "===== SYSTEM LOGS ====="
+          sudo tail -n 100 /var/log/xrdp-sesman.log || true
+
+          echo "===== XFCE CONFIGURATION ====="
+          ls -la /etc/xdg/xfce4/ || true
+
+      # =====================================
+      # 8. KEEP RUNNING
+      # =====================================
       - name: Keep Alive
         run: sleep 21000
